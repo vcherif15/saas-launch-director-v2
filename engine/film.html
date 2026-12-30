@@ -1,0 +1,13 @@
+<!doctype html><meta charset="utf-8"><title>film</title><link rel="stylesheet" href="/engine/look.css"><link rel="stylesheet" href="/p/fonts.css" onerror="this.remove()">
+<body><div id="stage"><div id="ground"></div><div id="world"></div></div>
+<script type="module">
+const q=new URLSearchParams(location.search);
+try{const {boot}=await import('/engine/stage.js');const def=(await import('/p/'+(q.get('film')||'film.js'))).default;
+const clips=await fetch('/clips.json').then(r=>r.json());const f=await boot(def,'/p/',clips);window.ready=true;
+if(q.has('play')){const fit=()=>{const k=Math.min(innerWidth/f.w,(innerHeight-46)/f.h);stage.style.transform=`scale(${k})`};onresize=fit;fit();
+const bar=document.createElement('div');bar.style.cssText='position:fixed;left:0;right:0;bottom:0;height:46px;display:flex;gap:14px;align-items:center;padding:0 16px;background:#111;color:#ddd;font:13px Geist';
+bar.innerHTML='<button style="all:unset;cursor:pointer;width:44px">Play</button><input type=range min=0 step=.0333 style="flex:1"><span style="width:110px"></span>';document.body.append(bar);
+const[b,i,s]=bar.children;i.max=f.dur;let on=false,t0,au=new Audio('/p/out/mix.wav');const show=t=>{f.seek(t);i.value=t;s.textContent=t.toFixed(2)+' / '+f.dur};show(+q.get('t')||0);
+i.oninput=()=>{show(+i.value);au.currentTime=+i.value};b.onclick=()=>{on=!on;b.textContent=on?'Pause':'Play';if(on){t0=performance.now()-i.value*1000;au.currentTime=+i.value;au.play().catch(()=>{});const step=()=>{if(!on)return;const t=(performance.now()-t0)/1000;if(t>=f.dur){on=false;b.textContent='Play';au.pause();return}show(t);requestAnimationFrame(step)};step()}else au.pause()}}
+}catch(e){window.failed=e.stack||String(e);document.title='ERROR';document.body.insertAdjacentHTML('beforeend','<pre style="color:#f66;position:fixed;top:0;font-size:16px">'+window.failed+'</pre>')}
+</script>

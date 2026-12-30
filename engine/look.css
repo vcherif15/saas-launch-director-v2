@@ -1,0 +1,22 @@
+@font-face{font-family:"Instrument Sans";src:url(fonts/instrument-sans.woff2);font-weight:400 700}
+@font-face{font-family:"Geist";src:url(fonts/geist.woff2);font-weight:100 900}
+@font-face{font-family:"Geist Mono";src:url(fonts/geist-mono.woff2);font-weight:100 900}
+@font-face{font-family:"Source Serif";src:url(fonts/source-serif.woff2);font-weight:200 900}
+@font-face{font-family:"Bricolage";src:url(fonts/bricolage.woff2);font-weight:200 800}
+@font-face{font-family:"Figtree";src:url(fonts/figtree.woff2);font-weight:300 900}
+*{box-sizing:border-box;margin:0;padding:0}
+html,body{overflow:hidden;background:#000}
+body{-webkit-font-smoothing:antialiased;text-rendering:geometricPrecision;font-kerning:normal}
+#stage{position:absolute;left:0;top:0;overflow:hidden;transform-origin:0 0}
+#ground,.flood{position:absolute;inset:0}
+.a{position:absolute;left:0;top:0;transform-origin:0 0;display:none}
+.a>.c,.a>.ghost{position:absolute;left:50%;top:50%;transform:translate(-50%,-50%)}
+.a>.c.fill{inset:0;transform:none;width:100%!important;height:100%!important}
+.a img,.a canvas,.a video{display:block}
+.pic{width:100%;height:100%;object-fit:cover}
+.type{white-space:pre;position:relative}
+.type .u{display:inline-block;transform-origin:50% 60%;padding:.12em .05em .2em;margin:-.12em -.05em -.2em;white-space:pre}
+.type .m{display:inline-block;overflow:hidden;padding:.12em .06em .22em;margin:-.12em -.06em -.22em;vertical-align:top}
+.type .ch{white-space:pre}
+.type .caret{position:absolute;width:.055em;min-width:2px;height:1.02em;background:currentColor;border-radius:1px}
+.type .sel{position:absolute;border-radius:.06em;z-index:-1}

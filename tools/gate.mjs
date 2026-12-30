@@ -1,0 +1,64 @@
+// Anti-slop gate. Everything here is measured on the film: geometry from the stage, energy from pixels.
+import fs from'node:fs';import path from'node:path';import sharp from'sharp';
+const cv=a=>{const m=a.reduce((x,y)=>x+y,0)/a.length;return Math.sqrt(a.reduce((x,y)=>x+(y-m)**2,0)/a.length)/m};
+const over=(a,b)=>{const w=Math.min(a.r,b.r)-Math.max(a.l,b.l),h=Math.min(a.b,b.b)-Math.max(a.t,b.t);return w>0&&h>0?w*h:0},area=a=>(a.r-a.l)*(a.b-a.t);
+// scenes a film of this length carries: from the references (9 in 32 s, 8 in 28 s, 7 in 17 s, 21 in 95 s)
+export const scenes=d=>d<=6?[2,3]:d<=12?[3,5]:d<=20?[5,8]:d<=35?[7,11]:d<=65?[11,19]:[17,34];
+const BAN=/\b(introducing|seamless(ly)?|unlock|elevate|supercharge|revolutioni[sz]e|game.?changer|next.?level|empower|effortless(ly)?|world.class|cutting.edge|reimagin(e|ed)|say goodbye|look no further|the future of)\b/i;
+export async function gate({B,url,dir,out,info,N,film,json}){
+  const d=await info(),W=d.w,H=d.h,U=Math.min(W,H)/1080,res=[];const add=(lvl,name,msg,fix)=>res.push({lvl,name,msg,fix});const T=x=>x.toFixed(2)+'s';
+  // ---- sample the stage at 15 fps (geometry) and small pixels (energy)
+  const st=1/15,ts=[];for(let t=0;t<d.dur-1e-6;t+=st)ts.push(t);const G=[],X=[];const chunk=[];for(let i=0;i<ts.length;i+=15)chunk.push(i);
+  await B.pool(N,url,{scale:.125,film},chunk,async(s,i0)=>{for(let i=i0;i<Math.min(ts.length,i0+15);i++){G[i]=await s.p.evaluate(t=>film.seek(t).then(()=>film.probe(t)),ts[i]);X[i]=await sharp(await s.shot()).removeAlpha().raw().toBuffer()}});
+  const lum=X.map(b=>{const o=new Float32Array(b.length/3);for(let i=0;i<o.length;i++)o[i]=.3*b[i*3]+.59*b[i*3+1]+.11*b[i*3+2];return o});
+  const diff=lum.map((a,i)=>{if(!i)return 1;let s=0;const p=lum[i-1];for(let j=0;j<a.length;j++)s+=Math.abs(a[j]-p[j]);return s/a.length});
+  const sd=lum.map(a=>{let m=0;for(const v of a)m+=v;m/=a.length;let s=0;for(const v of a)s+=(v-m)**2;return Math.sqrt(s/a.length)});
+  const types=d.actors.filter(a=>a.kind==='type'),runs=(f,min)=>{const r=[];let a=null;ts.forEach((t,i)=>{if(f(i)){a??=t}else{if(a!=null&&t-a>=min)r.push([a,t]);a=null}});if(a!=null&&d.dur-a>=min)r.push([a,d.dur]);return r};
+  // ---- words
+  for(const a of types){const s=a.text.replace(/\s+/g,' ').trim();if(/[^.]\.$/.test(s)&&!/\.(ai|com|io)$/i.test(s))add('FAIL','final dot',`"${s}" ends with a full stop`,'delete it');if(/\.\.\.|…/.test(s))add('FAIL','three dots',`"${s}"`,'cut the dots; let the motion wait');
+    if((s.match(/,/g)||[]).length>=2||/\s[·•|]\s|\s[–—-]\s/.test(s))add('FAIL','word list',`"${s}" strings words with commas, dots or dashes`,'one word at a time, or a picture of each');if(/\p{Extended_Pictographic}/u.test(s))add('FAIL','emoji',`"${s}"`,'a real object instead');
+    if(BAN.test(s))add('FAIL','empty word',`"${s}": ${s.match(BAN)[0]}`,'say what happens to the person');const w=s.split(' ').length;if(w>8&&!/legal/.test(a.id))add('WARN','long line',`"${s}" is ${w} words`,'7 words at most per beat');
+    if(s.length>3&&s===s.toUpperCase()&&/[A-Z]{3}/.test(s)&&(a.size||99)<60*U)add('FAIL','eyebrow label',`"${s}" is a small capital label`,'remove it; the picture says where we are')}
+  // ---- reading: size, time, collisions, margins
+  const seen={},first={};G.forEach((g,i)=>{for(const a of g)if(a.kind==='type'&&a.o>.6&&a.blur<4&&a.shown>.95){(seen[a.id]??=[]).push(i);first[a.id]??=a}});
+  for(const a of types){const v=seen[a.id]||[],w=a.text.split(/\s+/).length,need=Math.min(2.2,.2*w+.35);if(/legal/.test(a.id))continue;if(!v.length){add('WARN','never settles',`"${a.text}" is never fully readable`,'enter earlier or leave later');continue}
+    const dur=v.length*st;if(dur+.07<need&&!d.actors.find(x=>x.id===a.id&&x.out==='cut'))add(dur<need*.6?'FAIL':'WARN','read time',`"${a.text.replace(/\n/g,' ')}" readable ${dur.toFixed(2)}s, needs ${need.toFixed(2)}s`,'0.2 s per word + 0.35 s');
+    const px=Math.max(...v.map(i=>G[i].find(x=>x.id===a.id).px));if(px<30*U)add('FAIL','tiny type',`"${a.text}" peaks at ${px.toFixed(0)}px`,'30 px at 1080p is the floor; cut it or make it matter')}
+  const hits={},ok=new Set(d.actors.flatMap(a=>a.over.flatMap(b=>[a.id+'|'+b,b+'|'+a.id])));G.forEach((g,i)=>{const ty=g.filter(a=>a.kind==='type'&&a.o>.55&&a.blur<4&&a.shown>.9&&a.id!=='legal');ty.forEach((a,j)=>{for(const b of ty.slice(j+1)){if(ok.has(a.id+'|'+b.id))continue;const o=over(a,b)/Math.min(area(a),area(b));if(o>.1)(hits[a.id+' over '+b.id]??=[]).push(i)}
+      for(const b of g){if(ok.has(a.id+'|'+b.id)||['type','pointer'].includes(b.kind)||b.o<.5||b.zi<=a.zi||b.blur>40)continue;const o=over(a,b)/area(a);if(o>.04&&o<.97)(hits[`${b.id} covers part of "${a.text.replace(/\n/g,' ').slice(0,30)}"`]??=[]).push(i)}})});
+  for(const k in hits)if(hits[k].length*st>.28)add('FAIL','collision',`${k} from ${T(ts[hits[k][0]])} for ${(hits[k].length*st).toFixed(1)}s`,'move one of them, or declare over:"id" on the one in front if covering is the idea');
+  const mar={};G.forEach((g,i)=>{if(!i||!G[i-1])return;for(const a of g){if(a.kind!=='type'||a.bleed||a.o<.7||a.shown<.95)continue;const p=G[i-1].find(x=>x.id===a.id);if(!p||Math.abs(p.l-a.l)+Math.abs(p.t-a.t)>6)continue;if(a.l<W*.045||a.r>W*.955||a.t<H*.045||a.b>H*.965)(mar[a.id]??=[]).push(i)}});
+  for(const k in mar)if(mar[k].length*st>.25)add('FAIL','margin',`"${types.find(t=>t.id===k).text}" rests outside the 4.5% margin at ${T(ts[mar[k][0]])}`,'pull the camera back, or declare bleed:1 if cropping it is the point');
+  // ---- clutter: things in focus at once
+  const crowd=G.map(g=>{const f=g.filter(a=>a.o>.4&&a.blur<5&&a.kind!=='pointer'&&(a.r-a.l)*(a.b-a.t)>W*H*.0008);return{n:f.length,w:f.filter(a=>a.kind==='type').reduce((s,a)=>s+a.text.split(/\s+/).length*(a.shown||0),0)}});
+  runs(i=>crowd[i].n>11,.5).forEach(r=>add('WARN','clutter',`${Math.max(...crowd.slice(r[0]/st|0,r[1]/st|0).map(c=>c.n))} things in focus ${T(r[0])} to ${T(r[1])}`,'blur or remove all but the one that proves the line'));runs(i=>crowd[i].w>11,.5).forEach(r=>add('FAIL','too many words',`${T(r[0])} to ${T(r[1])}`,'one line at a time'));
+  const svg=d.actors.filter(a=>!a.icon).reduce((s,a)=>s+a.svg,0);if(svg>4)add('FAIL','drawn filler',`${svg} inline SVG drawings`,'a mark and a pointer may be vector. Objects are photos, footage, or real interface');
+  const pics=d.actors.filter(a=>a.kind==='clip'||a.kind==='img').length,need=Math.max(1,Math.round(d.dur/10));if(pics<need)add('FAIL','no pictures',`${pics} real pictures in ${d.dur}s, needs ${need}`,'tools/footage.py find, or a design-engine board');
+  // ---- motion: dead air, empty frames, stops
+  const end=d.cuts.at(-1)?.t??d.dur;runs(i=>i>1&&diff[i]<.035,.4).forEach(r=>{const tail=r[1]>d.dur-.1;const len=r[1]-r[0];if(tail&&len<=1.6)return;add(len>.8?'FAIL':'WARN','dead air',`nothing moves ${T(r[0])} to ${T(r[1])}`,'a creep on the camera (cam.creep) or start the next move before this one lands')});
+  runs(i=>sd[i]<1.3,.14).forEach(r=>add(r[1]-r[0]>.3?'FAIL':'WARN','empty frame',`${T(r[0])} to ${T(r[1])}`,'the next thing must already be on its way in'));
+  const mean=diff.slice(2).reduce((a,b)=>a+b,0)/(diff.length-2);
+  // ---- cuts
+  const c=d.cuts,kinds=[...new Set(c.map(x=>x.kind))],[lo,hi]=scenes(d.dur);if(c.length){if(kinds.length/c.length<.6)add('FAIL','same transitions',`${kinds.length} kinds in ${c.length} cuts (${kinds.join(', ')})`,'references/cuts.md: ask what this object could turn into');
+    c.forEach((x,i)=>{if(i&&c[i-1].kind===x.kind)add('FAIL','twice in a row',`${x.kind} at ${T(c[i-1].t)} and ${T(x.t)}`,'change the second');if(!x.why)add('WARN','cut without a cause',`${x.kind} at ${T(x.t)}`,'write why: in the call. If you cannot, the cut is decoration');
+      const g=t=>G[Math.max(0,Math.min(G.length-1,Math.round(t/st)))].map(a=>a.id);const near=[...g(x.t-.2),...g(x.t),...g(x.t+.2)];if(!x.carries.length||!x.carries.some(id=>near.includes(id)))add('FAIL','nothing carries over',`${x.kind} at ${T(x.t)} carries [${x.carries}] but it is not on screen`,'one thing must cross every cut')})}
+  if(d.shots.length<lo)add('FAIL','thin',`${d.shots.length} shots in ${d.dur}s; this length carries ${lo} to ${hi}`,'add a shot that proves something, do not stretch');if(d.shots.length>hi)add('WARN','rushed',`${d.shots.length} shots in ${d.dur}s; ${lo} to ${hi} is readable`,'merge two');
+  if(d.shots.length>3){const L=d.shots.map((s,i)=>(d.shots[i+1]?.a??d.dur)-s.a);if(cv(L)<.18)add('FAIL','metronome',`shot lengths ${L.map(x=>x.toFixed(1)).join(' ')}`,'let one breathe and one bite')}
+  let fades=0;d.actors.forEach(a=>{const m=a.moves.filter(m=>m[3]==='o');const t=m.filter(m=>!a.moves.some(n=>n!==m&&n[3]!=='o'&&n[0]<m[0]+m[1]&&n[0]+n[1]>m[0]));fades+=t.length});if(fades>Math.max(3,d.actors.length*.15))add('FAIL','everything fades',`${fades} bare opacity fades`,'things arrive from somewhere: move, turn into, be uncovered');
+  // ---- type entrances
+  const en=types.filter(t=>t.ent).sort((a,b)=>a.entT-b.entT);const cnt={};en.forEach(t=>cnt[t.ent]=(cnt[t.ent]||0)+1);if(en.length>=4)for(const k in cnt)if(cnt[k]/en.length>.45)add('FAIL','same text entrance',`${k} used ${cnt[k]} of ${en.length} times`,'the entrance says how the word behaves; no two lines behave alike');
+  en.forEach((t,i)=>{if(i&&en[i-1].ent===t.ent&&t.entT-en[i-1].entT>.3)add('WARN','entrance repeats',`"${t.text.replace(/\n/g,' ')}" enters like the line before it (${t.ent})`,'pick another')});
+  // ---- space
+  const planes=G.map(g=>new Set(g.filter(a=>a.o>.3).map(a=>Math.round(a.z/130))).size),deep=planes.filter(n=>n>=3).length/planes.length;if(deep<.3)add('FAIL','flat',`three planes on screen only ${(deep*100).toFixed(0)}% of the time`,'something near and soft, the subject, something far; references/space.md');
+  const front=G.filter(g=>g.some(a=>a.o>.3&&a.z>300&&a.blur>3)).length/G.length;if(front<.06)add('WARN','no foreground',`something passes close to the lens ${(front*100).toFixed(0)}% of the time`,'one near object with a job');
+  const hs=types.map(t=>first[t.id]?.px).filter(Boolean);if(hs.length>2&&Math.max(...hs)/Math.min(...hs)<3.5)add('FAIL','one size of type',`largest is only ${(Math.max(...hs)/Math.min(...hs)).toFixed(1)}x the smallest`,'one word far too big, the rest quiet');
+  let vio=0,px=0;X.forEach((b,i)=>{if(i%8)return;for(let j=0;j<b.length;j+=30){const r=b[j],g=b[j+1],l=b[j+2],mx=Math.max(r,g,l),mn=Math.min(r,g,l);px++;if(mx>45&&(mx-mn)/mx>.45&&l>=mx*.98&&r>g*1.12&&r>l*.35)vio++}});if(vio/px>.07)add('WARN','violet haze',`${(vio/px*100).toFixed(0)}% of pixels are violet or indigo`,'the default AI colour. Use the brand ground');
+  // ---- sound
+  const q=d.cues;if(!q.length)add('FAIL','silent film','no effects','f.sfx on the main contacts');else{const act=d.actors.flatMap(a=>[...a.moves.flatMap(m=>[m[0],m[0]+m[1]*.25,m[0]+m[1]*.6,m[0]+m[1]]),...a.partMoves,...(a.entT!=null?[a.entT,a.entT+.3]:[]),a.life[0],a.life[1]]).concat(c.map(x=>x.t));
+    const loose=q.filter(k=>k.name!=='key'&&Math.min(...act.map(t=>Math.abs(t-k.t)))>.12);if(loose.length)add('WARN','sound without picture',loose.map(k=>`${k.name} ${T(k.t)}`).join(', '),'put it on the contact');for(let i=2;i<q.length;i++)if(q[i].name===q[i-1].name&&q[i].name===q[i-2].name&&!['key','pop','tick','switch'].includes(q[i].name)){add('WARN','same effect three times',`${q[i].name} at ${T(q[i].t)}`,'change the material');break}
+    const bigs=q.filter(k=>k.name==='slam').length;if(bigs>1)add('FAIL','two turns',`${bigs} slams`,'one per film')}
+  const sj=path.join(out,'sound.json');if(fs.existsSync(sj)){const s=JSON.parse(fs.readFileSync(sj));if(s.peak>-.8)add('FAIL','clipping',`peak ${s.peak} dBTP`,'lower lufs');if(Math.abs(s.lufs+15)>2)add('WARN','loudness',`${s.lufs} LUFS`,'-16 to -14');if(/NO LICENCE/.test(s.track))add('FAIL','music licence','track without a stated licence','f.score({file,license})')}else add('WARN','sound not mixed','','ld sound');
+  if(pics&&d.actors.some(a=>a.kind==='clip')&&!fs.existsSync(path.join(dir,'credits.json')))add('FAIL','no credits','footage without credits.json','use tools/footage.py get');
+  const f=res.filter(r=>r.lvl==='FAIL').length,rep={pass:!f,fails:f,warns:res.length-f,shots:d.shots.length,cuts:c.length,kinds,threePlanes:+deep.toFixed(2),motion:+mean.toFixed(2),pictures:pics,results:res};fs.writeFileSync(path.join(out,'gate.json'),JSON.stringify(rep,null,1));
+  if(json)console.log(JSON.stringify(rep));else{for(const r of res.sort((a,b)=>a.lvl<b.lvl?-1:1))console.log(`${r.lvl}  ${r.name}: ${r.msg}\n      -> ${r.fix}`);console.log(`${f?'GATE FAILED':'GATE PASSED'}  ${f} fail, ${res.length-f} warn | ${d.shots.length} shots, ${c.length} cuts of ${kinds.length} kinds, 3 planes ${(deep*100).toFixed(0)}% of the time, ${pics} pictures`);if(!f)console.log('Passing means not broken. Now look at out/sheet.jpg and out/strips.jpg: is it good?')}
+  return!f}
